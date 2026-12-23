@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Folio 3D Thumbnail (Unofficial)
+Name[sv]=Folio 3D Thumbnail (inofficiell)
+Comment=Browse models in the column preview
+Exec=/usr/bin/folio-3d %U
+Icon=folio
+Terminal=false
+Categories=System;FileTools;
+MimeType=inode/directory;
+StartupWMClass=folio

@@ -1,0 +1,25 @@
+#!/bin/bash
+# Optional launcher for a user who wants the stock file manager as fallback.
+app=/usr/bin/folio-3d
+if ! "$app" --help >/dev/null 2>&1; then
+    notify-send "Folio 3D (inofficiell)" "3D-versionen kunde inte starta. Öppnar vanliga Folio." || :
+    exec /usr/bin/folio "$@"
+fi
+(
+    cache=${XDG_CACHE_HOME:-"$HOME/.cache"}/danklab-folio-3d
+    mkdir -p "$cache" || exit
+    # Avoid repeated package queries on ordinary launches.
+    [[ /var/lib/pacman/local -nt "$cache/checked" ]] || exit
+    stock=$(pacman -Q folio) || exit
+    own=$(LC_ALL=C pacman -Qo "$app") || exit
+    stock=${stock#* }
+    own=${own##* }
+    stock=${stock%-*}
+    own=${own%-*}
+    if [[ $(vercmp "$stock" "$own") == 1 && $(cat "$cache/notified" 2>/dev/null) != "$stock" ]]; then
+        notify-send "Folio 3D (inofficiell)" "Folio $stock är installerat. 3D-paketet bygger på $own och kan behöva uppdateras." || exit
+        printf '%s\n' "$stock" > "$cache/notified"
+    fi
+    touch "$cache/checked"
+) </dev/null >/dev/null 2>&1 &
+exec "$app" "$@"

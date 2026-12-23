@@ -1,0 +1,118 @@
+diff --git c/CMakeLists.txt w/CMakeLists.txt
+index 08151b0..1d7d43d 100644
+--- c/CMakeLists.txt
++++ w/CMakeLists.txt
+@@ -41,7 +41,7 @@ add_library(folio_core STATIC ${folio_sources})
+ target_include_directories(folio_core PUBLIC src)
+ target_link_libraries(folio_core PUBLIC
+   Qt6::Core Qt6::Gui Qt6::Network Qt6::Qml Qt6::Quick Qt6::QuickControls2 Qt6::DBus Qt6::Concurrent
+-  PkgConfig::GIO PkgConfig::FONTCONFIG ZLIB::ZLIB)
++  PkgConfig::GIO PkgConfig::FONTCONFIG ZLIB::ZLIB archive)
+ if(WAYLAND_CLIENT_FOUND AND TARGET Qt6::GuiPrivate)
+   target_link_libraries(folio_core PUBLIC Qt6::GuiPrivate PkgConfig::WAYLAND_CLIENT)
+   target_compile_definitions(folio_core PRIVATE FOLIO_WAYLAND_FOREIGN=1)
+@@ -111,6 +111,7 @@ if(BUILD_TESTING)
+   endfunction()
+ 
+   folio_add_test(NAME test_fileops SOURCES tests/test_fileops.cpp)
++  folio_add_test(NAME test_mesh SOURCES tests/test_mesh.cpp)
+   folio_add_test(NAME test_ui SOURCES tests/test_ui.cpp)
+   folio_add_test(NAME test_media SOURCES tests/test_media.cpp)
+   folio_add_test(NAME test_places_disks SOURCES tests/test_places_disks.cpp)
+diff --git c/src/PreviewPane.qml w/src/PreviewPane.qml
+index a89fe06..3dfeace 100644
+--- c/src/PreviewPane.qml
++++ w/src/PreviewPane.qml
+@@ -1,3 +1,4 @@
++import Folio 1.0
+ import QtQuick
+ import QtQuick.Controls
+ import QtQuick.Layouts
+@@ -51,7 +52,8 @@ Rectangle {
+     readonly property bool invalidLink: hasItem && (kind === "broken" || kind === "loop" || kind === "unreadable")
+     readonly property bool isDir: hasItem && (kind === "folder" || (!kind && !!item.isDir))
+     // Text files show their opening lines in a frame, archives the names inside.
+-    readonly property bool listed: hasItem && !invalidLink && (backend.readsAsText(kind, type) || backend.listsArchive(type))
++    readonly property bool modelFile: hasItem && !isDir && !invalidLink && !pluginItem && item.path.startsWith("/") && /\.(stl|3mf)$/i.test(item.path)
++    readonly property bool listed: !modelFile && hasItem && !invalidLink && (backend.readsAsText(kind, type) || backend.listsArchive(type))
+     // Described once the folder's loaded has put the cursor back on its
+     // item: a re-read leaves another item on the cursor's row for a moment,
+     // and describing that would drop what's been read of this one.
+@@ -139,7 +141,7 @@ Rectangle {
+                 // As many pixels as it's drawn with, in steps, so resizing
+                 // the window doesn't read it again at every width.
+                 readonly property int pixels: Math.min(8192, Math.ceil(Math.max(width, height) * Screen.devicePixelRatio / 512) * 512)
+-                readonly property bool shown: pane.hasItem && !pane.isDir && !pane.listed && !pane.pluginItem && !pane.invalidLink
++                readonly property bool shown: !pane.modelFile && pane.hasItem && !pane.isDir && !pane.listed && !pane.pluginItem && !pane.invalidLink
+                 // The file the cursor last rested on, and those read ahead.
+                 property string rested: ""
+                 property var ahead: []
+@@ -264,13 +266,33 @@ Rectangle {
+                 }
+             }
+ 
++            MeshView {
++                id: modelView
++                anchors.fill: parent
++                visible: pane.modelFile
++                source: visible ? pane.item.path : ""
++                MouseArea {
++                    anchors.fill: parent
++                    preventStealing: true
++                    cursorShape: pressed ? Qt.ClosedHandCursor : Qt.OpenHandCursor
++                    property point previous
++                    onPressed: mouse => previous = Qt.point(mouse.x, mouse.y)
++                    onPositionChanged: mouse => {
++                        if (!pressed) return
++                        modelView.rotateBy(mouse.x - previous.x, mouse.y - previous.y)
++                        previous = Qt.point(mouse.x, mouse.y)
++                    }
++                    onWheel: wheel => modelView.scaleBy(Math.pow(1.12, wheel.angleDelta.y / 120))
++                    onDoubleClicked: modelView.resetView()
++                }
++            }
+             // Only for what has no picture: while one's on its way (moving
+             // quickly through files) the space stays empty rather than
+             // flashing the icon.
+             Glyph {
+                 objectName: "heroGlyph"
+                 anchors.centerIn: parent
+-                visible: pane.hasItem && !pane.listed
++                visible: !pane.modelFile && pane.hasItem && !pane.listed
+                          && (!big.shown || (big.failed && quick.status !== Image.Ready))
+                 name: Format.itemGlyph(pane.item, pane.kind)
+                 size: 72
+diff --git c/src/main.cpp w/src/main.cpp
+index 7b111bc..a17de24 100644
+--- c/src/main.cpp
++++ w/src/main.cpp
+@@ -1,3 +1,4 @@
++#include "mesh.h"
+ // folio — Omarchy's file manager: airy, keyboard-first, and following the theme.
+ 
+ #include <QDir>
+@@ -161,6 +162,7 @@ static void setUp(QGuiApplication &app) {
+     qmlRegisterType<DragPicture>("Folio", 1, 0, "DragPicture");
+     qmlRegisterType<KineticScroll>("Folio", 1, 0, "KineticScroll");
+     qmlRegisterType<HeldDrag>("Folio", 1, 0, "HeldDrag");
++    qmlRegisterType<MeshView>("Folio", 1, 0, "MeshView");
+ }
+ 
+ // `folio preview [--hidden] [--folders-first] [--sort name|kind|modified|oldest|size] [--follow] FILE`:
+diff --git c/tests/test_helpers.h w/tests/test_helpers.h
+index 5ce4112..70035b0 100644
+--- c/tests/test_helpers.h
++++ w/tests/test_helpers.h
+@@ -1,3 +1,4 @@
++#include "mesh.h"
+ #pragma once
+ 
+ #include <QDir>
+@@ -700,6 +701,7 @@ protected slots:
+         qmlRegisterType<DragPicture>("Folio", 1, 0, "DragPicture");
+         qmlRegisterType<KineticScroll>("Folio", 1, 0, "KineticScroll");
+         qmlRegisterType<HeldDrag>("Folio", 1, 0, "HeldDrag");
++        qmlRegisterType<MeshView>("Folio", 1, 0, "MeshView");
+         // Capture host state once and isolate XDG_CONFIG_HOME before any test
+         // can construct Theme, Translator, or QSettings.
+         initialXdgConfigHome = qgetenv("XDG_CONFIG_HOME");
