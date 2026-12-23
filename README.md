@@ -6,6 +6,10 @@ in columns (Ctrl+1) and drag the model in the details pane. Scroll to zoom
 and double-click to reset. The camera keeps its angle and zoom as you
 step through revisions. Each object is fitted independently.
 
+<p align="center">
+  <img src="docs/folio-3d-preview.gif" width="420" alt="Rotating a 3MF model in the Folio file manager’s preview pane">
+</p>
+
 ## Install on Omarchy x86_64
 
 Start with the official Folio package installed. Build the package as your regular user.
