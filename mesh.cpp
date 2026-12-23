@@ -1,146 +1,74 @@
 #include "mesh.h"
-#include <archive.h>
-#include <archive_entry.h>
-#include <QtConcurrentRun>
+#include <QCoreApplication>
+#include <QDeadlineTimer>
 #include <QFile>
-#include <QFileInfo>
 #include <QPainter>
-#include <QXmlStreamReader>
-#include <QtEndian>
+#include <QProcess>
+#include <QtConcurrentRun>
 #include <cmath>
+#include <cstring>
 #include <limits>
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
-namespace {
-constexpr int maxTriangles = 500000;
-constexpr int maxFileBytes = 64 * 1024 * 1024;
-constexpr int maxXmlBytes = 96 * 1024 * 1024;
-constexpr int stlHeaderBytes = 84; // 80-byte header and little-endian triangle count
-constexpr int stlFaceBytes = 50;   // normal, three vertices and two attribute bytes
 using V = QVector3D;
-struct Invalid {};
-void check(bool valid) { if (!valid) throw Invalid{}; }
-
-Mesh stl(QFile &file) {
-    auto data = file.read(maxFileBytes);
-    Mesh result;
-    const auto count = data.size() < stlHeaderBytes ? 0u
-        : qFromLittleEndian<quint32>(data.constData() + 80);
-    if (stlHeaderBytes + qint64(count) * stlFaceBytes == data.size()) {
-        check(count <= maxTriangles);
-        result.reserve(count);
-        for (int i = stlHeaderBytes; i < data.size(); i += stlFaceBytes) {
-            Face face;
-            for (int j=0; j<9; ++j)
-                face[j/3][j%3] = qFromLittleEndian<float>(data.constData()+i+12+4*j);
-            result.push_back(face);
-        }
-    } else {
-        Face face;
-        int n=0;
-        for (qsizetype start=0, end; start<data.size(); start=end+1) {
-            end=data.indexOf('\n',start);
-            if (end<0) end=data.size();
-            auto line=QByteArrayView(data).sliced(start,end-start);
-            line = line.trimmed();
-            if (!line.startsWith("vertex")) continue;
-            check(line.size() <= 1024);
-            auto parts = line.toByteArray().simplified().split(' ');
-            check(parts.size()==4 && parts.first()=="vertex" && result.size()<maxTriangles);
-            for (int i=0; i<3; ++i) {
-                bool ok;
-                face[n][i]=parts[i+1].toFloat(&ok);
-                check(ok);
-            }
-            if (++n==3) { result.push_back(face); n=0; }
-        }
-        check(!n);
-    }
-    return result;
-}
-
-Mesh model(archive *zip, int &remaining) {
-    using namespace Qt::Literals::StringLiterals;
-    QXmlStreamReader xml;
-    static constexpr QLatin1StringView coordinates[] = {"x"_L1, "y"_L1, "z"_L1};
-    static constexpr QLatin1StringView indices[] = {"v1"_L1, "v2"_L1, "v3"_L1};
-    std::vector<V> vertices;
-    Mesh result;
-    char buf[32768];
-
-    for (;;) {
-        auto count=archive_read_data(zip,buf,sizeof buf);
-        check(count >= 0 && count <= remaining);
-        remaining -= count;
-        if (!count) break;
-        xml.addData(QByteArray(buf,count));
-        while (!xml.atEnd()) {
-            xml.readNext();
-            check(!xml.isDTD());
-            if (!xml.isStartElement()) continue;
-            auto name=xml.name();
-            const auto attributes = xml.attributes();
-            if (name==u"mesh") vertices.clear();
-            if (name==u"vertex") {
-                V v;
-                check(vertices.size()<maxTriangles*3);
-                for (int i=0; i<3; ++i) {
-                    bool ok;
-                    v[i]=attributes.value(coordinates[i]).toFloat(&ok);
-                    check(ok);
-                }
-                vertices.push_back(v);
-            }
-            if (name==u"triangle") {
-                Face face;
-                check(result.size()<maxTriangles);
-                for (int i=0; i<3; ++i) {
-                    bool ok;
-                    uint index=attributes.value(indices[i]).toUInt(&ok);
-                    check(ok && index<vertices.size());
-                    face[i]=vertices[index];
-                }
-                result.push_back(face);
-            }
-        }
-        check(!xml.hasError() || xml.error()==QXmlStreamReader::PrematureEndOfDocumentError);
-    }
-    check(!xml.hasError());
-    return result;
-}
-Mesh threeMf(QFile &file) {
-    std::unique_ptr<archive,decltype(&archive_read_free)> zip(archive_read_new(),archive_read_free);
-    archive_read_support_format_zip(zip.get());
-    check(archive_read_open_fd(zip.get(),file.handle(),32768)==ARCHIVE_OK);
-    int remaining = maxXmlBytes;
-    archive_entry *entry;
-    for (int i=0; i<2048 && archive_read_next_header(zip.get(),&entry)==ARCHIVE_OK; ++i) {
-        auto name=QString::fromUtf8(archive_entry_pathname(entry)).toLower();
-        if (name.startsWith("3d/") && name.endsWith(".model")) {
-            auto result=model(zip.get(), remaining);
-            if (!result.empty()) return result;
-        }
-    }
-    return {};
-}
-}
 
 Mesh readMesh(const QString &path) {
-    try {
-        QFile file(path);
-        check(QFileInfo(path).isFile() && file.open(QIODevice::ReadOnly) && file.size()<=maxFileBytes);
-        Mesh result=path.endsWith(".stl",Qt::CaseInsensitive) ? stl(file) : threeMf(file);
-        check(!result.empty());
-        V lo=result.front()[0], hi=lo;
-        for (auto &face: result) for (auto v: face) for (int i=0;i<3;++i) {
-            check(std::abs(v[i])<1e10f);
-            lo[i]=std::min(lo[i],v[i]);
-            hi[i]=std::max(hi[i],v[i]);
+    const bool stl = path.endsWith(".stl", Qt::CaseInsensitive);
+    if (!stl && !path.endsWith(".3mf", Qt::CaseInsensitive)) return {};
+
+    // Open once. Pass this exact descriptor, never a path that can be swapped.
+    QFile input;
+    int fd = ::open(QFile::encodeName(path), O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK | O_NOCTTY);
+    if (fd < 0) return {};
+    if (!input.open(fd, QIODevice::ReadOnly, QFileDevice::AutoCloseHandle)) {
+        ::close(fd);
+        return {};
+    }
+    struct stat info;
+    if (fd < 3 || fstat(fd, &info) || !S_ISREG(info.st_mode)
+        || info.st_size <= 0 || info.st_size > maxFileBytes) return {};
+
+    QProcess reader;
+    reader.setProcessEnvironment(QProcessEnvironment{});
+    reader.setWorkingDirectory("/");
+    reader.setStandardErrorFile(QProcess::nullDevice());
+    reader.setUnixProcessParameters(QProcess::UnixProcessFlag::CloseFileDescriptors
+                                    | QProcess::UnixProcessFlag::DisableCoreDumps);
+    reader.setChildProcessModifier([fd] {
+        if (dup2(fd, STDIN_FILENO) < 0) _exit(1);
+    });
+    QDeadlineTimer deadline(10000);
+    reader.start(QCoreApplication::applicationDirPath() + "/folio-3d-reader",
+                 {stl ? "stl" : "3mf"}, QIODevice::ReadOnly);
+    if (!reader.waitForStarted(2000)) return {};
+
+    // Treat all worker output as untrusted. Never allocate based on a supplied count.
+    QByteArray bytes;
+    while (reader.state() != QProcess::NotRunning) {
+        if (deadline.hasExpired()) {
+            reader.kill();
+            reader.waitForFinished();
+            return {};
         }
-        float size=(hi-lo).length();
-        check(size>1e-10f);
-        for (auto &face:result) for (auto &v:face) v=(v-(lo+hi)*0.5f)/size;
-        return result;
-    } catch (Invalid &) { return {}; }
+        reader.waitForReadyRead(int(deadline.remainingTime()));
+        bytes += reader.readAllStandardOutput();
+        if (bytes.size() > qsizetype(maxTriangles * sizeof(Face))) {
+            reader.kill();
+            reader.waitForFinished();
+            return {};
+        }
+    }
+    if (reader.exitStatus() != QProcess::NormalExit || reader.exitCode() != 0
+        || bytes.isEmpty() || bytes.size() % sizeof(Face)) return {};
+    Mesh result(bytes.size() / sizeof(Face));
+    std::memcpy(result.data(), bytes.constData(), bytes.size());
+    for (const auto &face : result)
+        for (const auto &vertex : face)
+            for (int i = 0; i < 3; ++i)
+                if (!(std::abs(vertex[i]) <= 1.f)) return {};
+    return result;
 }
 
 // Orthographic projection with a fixed-size depth buffer. No idle redraws.

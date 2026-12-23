@@ -9,8 +9,7 @@
 #include <QVector3D>
 #include <QTimer>
 
-using Face = std::array<QVector3D,3>;
-using Mesh = std::vector<Face>;
+#include "geometry.h"
 Mesh readMesh(const QString &path);
 QImage renderMesh(const Mesh &mesh, float yaw, float pitch, float zoom);
 

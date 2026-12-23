@@ -2,20 +2,21 @@ diff --git c/CMakeLists.txt w/CMakeLists.txt
 index 08151b0..1d7d43d 100644
 --- c/CMakeLists.txt
 +++ w/CMakeLists.txt
-@@ -41,7 +41,7 @@ add_library(folio_core STATIC ${folio_sources})
- target_include_directories(folio_core PUBLIC src)
- target_link_libraries(folio_core PUBLIC
-   Qt6::Core Qt6::Gui Qt6::Network Qt6::Qml Qt6::Quick Qt6::QuickControls2 Qt6::DBus Qt6::Concurrent
--  PkgConfig::GIO PkgConfig::FONTCONFIG ZLIB::ZLIB)
-+  PkgConfig::GIO PkgConfig::FONTCONFIG ZLIB::ZLIB archive)
- if(WAYLAND_CLIENT_FOUND AND TARGET Qt6::GuiPrivate)
-   target_link_libraries(folio_core PUBLIC Qt6::GuiPrivate PkgConfig::WAYLAND_CLIENT)
-   target_compile_definitions(folio_core PRIVATE FOLIO_WAYLAND_FOREIGN=1)
-@@ -111,6 +111,7 @@ if(BUILD_TESTING)
+@@ -87,2 +87,7 @@
+ add_executable(folio src/main.cpp)
++add_executable(folio-3d-reader reader.cpp)
++target_include_directories(folio-3d-reader PRIVATE src)
++target_link_libraries(folio-3d-reader PRIVATE Qt6::Gui archive seccomp)
++add_dependencies(folio folio-3d-reader)
++
+ target_link_libraries(folio PRIVATE folio_core)
+@@ -111,6 +116,9 @@ if(BUILD_TESTING)
    endfunction()
  
    folio_add_test(NAME test_fileops SOURCES tests/test_fileops.cpp)
 +  folio_add_test(NAME test_mesh SOURCES tests/test_mesh.cpp)
++  target_link_libraries(test_mesh PRIVATE archive)
++  add_dependencies(test_mesh folio-3d-reader)
    folio_add_test(NAME test_ui SOURCES tests/test_ui.cpp)
    folio_add_test(NAME test_media SOURCES tests/test_media.cpp)
    folio_add_test(NAME test_places_disks SOURCES tests/test_places_disks.cpp)
@@ -38,6 +39,9 @@ index a89fe06..3dfeace 100644
      // Described once the folder's loaded has put the cursor back on its
      // item: a re-read leaves another item on the cursor's row for a moment,
      // and describing that would drop what's been read of this one.
+@@ -59,1 +61,1 @@
+-    function describe() { backend.describe(item, !!folderPane && folderPane.inTrash) }
++    function describe() { backend.describe(modelFile ? {} : item, !!folderPane && folderPane.inTrash) }
 @@ -139,7 +141,7 @@ Rectangle {
                  // As many pixels as it's drawn with, in steps, so resizing
                  // the window doesn't read it again at every width.

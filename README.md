@@ -60,6 +60,27 @@ increase pkgrel. Test before installing with `sudo pacman -U ./PACKAGE_FILE`.
 Keep the previous package file for rollback. To remove, restore stock
 folder and keyboard defaults, then run `sudo pacman -R folio-3d-thumbnail`.
 
+## Reader isolation (0.8.7-2)
+
+The Linux x86_64 build starts a fresh `folio-3d-reader` process for each
+model. Folio passes a read-only regular file as standard input, with no
+model path or inherited environment. Direct symbolic links are skipped.
+Before parsing, the reader closes other descriptors except its output pipe
+and installs a libseccomp allowlist. It cannot open more files, create
+network sockets or launch programs. It checks that opens and sockets are
+denied on each run. Isolation failure disables the model preview.
+
+The worker has a 512 MiB virtual address limit and five seconds of CPU
+time. The parent sets a ten-second worker deadline, checks the output
+length and validates every coordinate before rendering. Tests cover a
+missing reader, invalid output and symlinks. The build requires libseccomp.
+
+This boundary covers the STL and 3MF parser. Folio itself, its ordinary
+file operations, external plugins and applications opened by the user
+are outside this boundary. The details pane skips Folio's secondary
+description pass for model files, so some metadata may be unavailable.
+Restart running Folio 3D windows after an upgrade.
+
 ## Limits
 
 Only the column preview is changed. The 3MF reader uses raw geometry from
@@ -79,7 +100,8 @@ danklab. This project is independent of Folio and Omarchy.
 
 ## Maintaining the preview
 
-- Edit `mesh.cpp` and `mesh.h` for file parsing, rendering and camera behavior.
+- Edit `reader.cpp` for parsing and isolation, `geometry.h` for the shared data format,
+  and `mesh.cpp` and `mesh.h` for process supervision, rendering and camera behavior.
 - Add regression cases to `test_mesh.cpp`. The tests generate their own inputs.
 - Keep `folio-3d.patch` limited to Folio integration. The build rejects fuzzy
   matches so an upstream change is visible during the build.

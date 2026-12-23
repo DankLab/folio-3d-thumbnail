@@ -6,6 +6,23 @@
 class TestMesh : public QObject {
     Q_OBJECT
 private slots:
+    void isolatedReader() {
+        QTemporaryDir dir;
+        QFile file(dir.filePath("model.stl"));
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        file.write("vertex 0 0 0\nvertex 0 1 0\nvertex 1 0 0\n");
+        file.close();
+        // The build test also runs this slot alone with a missing or fake worker.
+        if (qEnvironmentVariableIsSet("FOLIO_TEST_INVALID_READER")) {
+            QVERIFY(readMesh(file.fileName()).empty());
+            return;
+        }
+        QCOMPARE(readMesh(file.fileName()).size(), 1u);
+        QString link = dir.filePath("link.stl");
+        QVERIFY(file.link(link));
+        QVERIFY(readMesh(link).empty());
+    }
+
     void invalidInput() {
         QTemporaryDir dir;
         QFile file(dir.filePath("invalid.STL"));
